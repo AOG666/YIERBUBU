@@ -1,4 +1,4 @@
-import { clamp, mix, smoothStep } from './drawUtils';
+import { clamp, fillRoundRect, mix, smoothStep } from './drawUtils';
 import { defaultKeyboardLayout, keyboardDepthAngle, type KeyboardLayout } from './keyboard';
 
 export interface MousePosition {
@@ -214,14 +214,11 @@ export function drawMouse(
   ctx.lineWidth = 1.6;
   ctx.stroke(buttons);
   const wheelPress = clamp(pressed.middle, 0, 1);
-  ctx.save();
   ctx.translate(0, -18);
   const wheelScale = mix(1, 0.9, wheelPress);
   ctx.scale(wheelScale, wheelScale);
-  ctx.beginPath();
-  ctx.roundRect(-3, -6, 6, 12, 3);
   ctx.fillStyle = '#fffdf6';
-  ctx.fill();
+  fillRoundRect(ctx, -3, -6, 6, 12, 3);
   if (wheelPress > 0.01) {
     ctx.save();
     ctx.globalAlpha *= wheelPress;
@@ -230,7 +227,6 @@ export function drawMouse(
     ctx.restore();
   }
   ctx.stroke();
-  ctx.restore();
   ctx.restore();
 }
 
@@ -339,23 +335,19 @@ export function drawMouseClickEffects(
     const radius = 6;
     const lip = 2.4;
 
-    ctx.beginPath();
-    ctx.roundRect(left, top + lip, badgeWidth, badgeHeight, radius);
     ctx.save();
     ctx.shadowColor = style.ring;
     ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 1;
     ctx.fillStyle = style.side;
-    ctx.fill();
+    fillRoundRect(ctx, left, top + lip, badgeWidth, badgeHeight, radius);
     ctx.restore();
     ctx.strokeStyle = badgeInk;
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.roundRect(left, top, badgeWidth, badgeHeight, radius);
     ctx.fillStyle = style.fill;
-    ctx.fill();
+    fillRoundRect(ctx, left, top, badgeWidth, badgeHeight, radius);
     ctx.lineWidth = 1.8;
     ctx.stroke();
 

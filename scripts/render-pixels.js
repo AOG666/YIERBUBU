@@ -216,7 +216,36 @@ window.addEventListener('load', () => {
     for (const { ctx } of pair) ctx.canvas.width = 0;
   }
 
+  // Older WKWebView versions lack roundRect on both the scene and keyboard cache.
+  function checkLegacyCanvas() {
+    const proto = CanvasRenderingContext2D.prototype;
+    const native = proto.roundRect;
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 500;
+    const ctx = canvas.getContext('2d');
+    const mouse = current.mouseHomeFor('87');
+    const desk = { mouse, keyboardLayout: '87', devicesFacePet: false, pressDepths: new Map() };
+    try {
+      if (native) proto.roundRect = undefined;
+      // Sample both eyelids mid-blink. The face alone would also pass an opacity check.
+      current.drawEntrance(ctx, 1450, '一二', desk);
+      for (const x of [260, 365]) {
+        const [red, , , alpha] = ctx.getImageData(x, 238, 1, 1).data;
+        if (!alpha || red > 128) throw new Error('Missing eye without roundRect at x=' + x);
+      }
+      for (const [part, x, y] of [['keyboard', 300, 410], ['mouse', mouse.x, mouse.y]]) {
+        if (!ctx.getImageData(x, y, 1, 1).data[3]) throw new Error('Missing ' + part + ' without roundRect');
+      }
+    } finally {
+      if (native) proto.roundRect = native;
+      current.releaseInteractionLayers();
+      canvas.width = 0;
+    }
+  }
+
   try {
+    checkLegacyCanvas();
     // Fractional device scales that exercise subpixel key edges.
     compare(337, '一二', '87', false);
     compare(670, '一二', '104', true);

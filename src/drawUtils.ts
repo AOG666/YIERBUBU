@@ -40,6 +40,38 @@ export function plateau(progress: number, inStart: number, inEnd: number, outSta
   return 1 - smoothStep((progress - outStart) / (outEnd - outStart));
 }
 
+// 旧版 WKWebView 没有 roundRect。只追加子路径，保留同一路径中已画好的另一只眼睛。
+export function appendRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number, y: number, width: number, height: number, radius: number,
+): void {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, width, height, radius);
+    return;
+  }
+
+  // 场景中均为正宽高、四角等半径，半径不能超过短边的一半。
+  const r = Math.min(radius, width / 2, height / 2);
+  const right = x + width;
+  const bottom = y + height;
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(right, y, right, bottom, r);
+  ctx.arcTo(right, bottom, x, bottom, r);
+  ctx.arcTo(x, bottom, x, y, r);
+  ctx.arcTo(x, y, right, y, r);
+  ctx.closePath();
+}
+
+// 与 oval 一样，填充后可以继续用 ctx.stroke() 描边。
+export function fillRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number, y: number, width: number, height: number, radius: number,
+): void {
+  ctx.beginPath();
+  appendRoundRect(ctx, x, y, width, height, radius);
+  ctx.fill();
+}
+
 export function oval(
   ctx: CanvasRenderingContext2D,
   x: number,

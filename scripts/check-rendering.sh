@@ -46,6 +46,7 @@ TS
     cat >> "$work/$version/run.ts" <<'TS'
 export { scratchPixels, basePixels } from './src/keyboard';
 export { releaseInteractionLayers } from './src/bearScene';
+export { drawEntrance } from './src/entrance';
 export { switchHoldUntil } from './src/characterSwitch';
 export { exitHoldUntil } from './src/exit';
 TS

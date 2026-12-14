@@ -1,3 +1,5 @@
+import { fillRoundRect } from './drawUtils';
+
 type KeyColor = 'base' | 'primary' | 'secondary' | 'accent';
 type Hand = 'left' | 'right';
 export type Facing = 'left' | 'center' | 'right';
@@ -418,7 +420,7 @@ function layoutFor(layout: KeyboardLayout): BuiltLayout {
 }
 
 export function isKeyboardLayout(value: string): value is KeyboardLayout {
-  return Object.hasOwn(layoutSpecs, value);
+  return Object.prototype.hasOwnProperty.call(layoutSpecs, value);
 }
 
 // Extend the deck's left edge as a line, including its outer stroke.
@@ -481,10 +483,8 @@ function roundedBox(
   x: number, y: number, width: number, height: number, radius: number,
   fill: string, lineWidth: number,
 ): void {
-  ctx.beginPath();
-  ctx.roundRect(x, y, width, height, radius);
   ctx.fillStyle = fill;
-  ctx.fill();
+  fillRoundRect(ctx, x, y, width, height, radius);
   if (lineWidth > 0) {
     ctx.lineWidth = lineWidth;
     ctx.stroke();

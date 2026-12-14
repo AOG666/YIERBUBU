@@ -157,7 +157,7 @@ type ShortIdleKind = keyof typeof shortIdleActions;
 const shortIdleKinds = Object.keys(shortIdleActions) as ShortIdleKind[];
 
 function isShortIdle(kind: string): kind is ShortIdleKind {
-  return Object.hasOwn(shortIdleActions, kind);
+  return Object.prototype.hasOwnProperty.call(shortIdleActions, kind);
 }
 
 function pickShortIdle(character: Character): ShortIdleKind {
