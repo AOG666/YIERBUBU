@@ -13,14 +13,17 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/reference" "$work/current"
 cp -RH "$ref/src" "$work/reference/"
 cp -RH src "$work/current/"
+# Use the same artwork when comparing an older keyboard renderer. A held
+# frame from a retired sprite sheet would otherwise differ from the vector pose.
+if [[ ! -f "$work/reference/src/switchPoses.ts" ]]; then
+  echo "Reference lacks vector switch poses. Using the current switch animation on both sides." >&2
+  cp "$work/current/src/"{characterSwitch,switchPoses}.ts "$work/reference/src/"
+fi
+if [[ ! -f "$work/reference/src/exitPoses.ts" ]]; then
+  echo "Reference lacks vector exit poses. Using the current exit animation on both sides." >&2
+  cp "$work/current/src/"{exit,exitPoses}.ts "$work/reference/src/"
+fi
 for version in reference current; do
-  # Inline the local sheets in the test bundle. WKWebView treats separate
-  # file: URLs as different origins and would block reading the canvas.
-  for module in characterSwitch exit; do
-    file="$work/$version/src/$module.ts"
-    sed -E "s|new URL\(('\./assets/[^']+'), import.meta.url\).href|require(\1)|" "$file" > "$file.tmp"
-    mv "$file.tmp" "$file"
-  done
   # Expose metadata only in test copies, never in the production bundle.
   # Initialize lazily built layouts as a normal keyboard event would.
   echo "export const testKeys = (layout: KeyboardLayout) => { keyForCode('KeyA', layout); return layouts[layout]!.positions; };" >> "$work/$version/src/keyboard.ts"
@@ -31,7 +34,7 @@ for version in reference current; do
   fi
   cat > "$work/$version/run.ts" <<'TS'
 export { drawBearScene } from './src/bearScene';
-export { drawCharacterSwitch, switchSpritesReady } from './src/characterSwitch';
+export { drawCharacterSwitch } from './src/characterSwitch';
 export { drawExit } from './src/exit';
 export { drawUncached as paintKeys, keyForCode, keyPoint, testKeys } from './src/keyboard';
 export { mouseHomeFor } from './src/mouse';
@@ -48,7 +51,7 @@ export { exitHoldUntil } from './src/exit';
 TS
   fi
   node_modules/.bin/esbuild "$work/$version/run.ts" --bundle --format=iife \
-    --loader:.webp=dataurl --global-name="$version" --outfile="$work/$version.js" --log-level=warning
+    --global-name="$version" --outfile="$work/$version.js" --log-level=warning
 done
 {
   echo '<!doctype html><meta charset="utf-8"><body>'

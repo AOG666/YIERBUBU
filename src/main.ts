@@ -20,9 +20,9 @@ import {
   isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
   type IdleKind,
 } from './idleActions';
-import { characterSwitchMs, drawCharacterSwitch, prepareSwitchSprites, switchHoldUntil, switchSpritesReady } from './characterSwitch';
+import { characterSwitchMs, drawCharacterSwitch, switchHoldUntil } from './characterSwitch';
 import { drawEntrance, entranceMs } from './entrance';
-import { drawExit, exitHoldUntil, exitMs, prepareExitFrames, releaseExitBuffer } from './exit';
+import { drawExit, exitHoldUntil, exitMs } from './exit';
 import { drawStretchFrame } from './stretch';
 import { stretchChairMotion, stretchDurationMs } from './stretchMotion';
 import { whistleDurationMs } from './whistle';
@@ -739,7 +739,7 @@ async function startBearScene(
       return;
     }
 
-    // Leave sprite deadlines and the end of each action on their original clock.
+    // Leave pose deadlines and the end of each action on their original clock.
     const interval = adaptive ? idleInterval(deskIdleFrameMs, activeIdle.kind === 'sleep', lowPowerMode) : deskIdleFrameMs;
     if (restReminder?.phase === 'rubbing') {
       const elapsed = now - activeIdle.startedAt;
@@ -991,15 +991,6 @@ async function startBearScene(
   function updateCharacterSwitch(now: number): void {
     if (!characterSwitch && selectedCharacter === character) return;
 
-    if (!switchSpritesReady()) {
-      characterSwitch = null;
-      idleExit = null;
-      character = selectedCharacter;
-      updateSceneLabel();
-      status.textContent = `已选择${character}`;
-      return;
-    }
-
     if (characterSwitch && now - characterSwitch.startedAt >= characterSwitchMs) {
       character = characterSwitch.to;
       characterSwitch = null;
@@ -1009,7 +1000,6 @@ async function startBearScene(
     // 快速切回时先完成当前交接，再按最后一次选择继续。
     if (!characterSwitch && selectedCharacter !== character && !currentDeskIdleAt(now)
       && !isFishingVisible(fishingMotionAt(now))) {
-      prepareSwitchSprites();
       characterSwitch = { to: selectedCharacter, startedAt: now };
       updateSceneLabel();
       status.textContent = `正在切换到${selectedCharacter}`;
@@ -1279,7 +1269,7 @@ async function startBearScene(
       ? performance.now() - exitStartedAt < exitMs
       : !isHidden() && (interacting || idleExit || idleEntering || pendingSleep || characterSwitch || entranceStartedAt !== null);
     if (moving) {
-      // Only sleep on a known static sprite. Any input can preempt this wait.
+      // Only sleep on a known static pose. Any input can preempt this wait.
       const wait = holdUntil && holdUntil - performance.now();
       if (wait > 0 && frameId === null && !interacting) {
         previousTime = 0;
@@ -1292,9 +1282,7 @@ async function startBearScene(
       }
     } else {
       previousTime = 0;
-      if (exitStartedAt !== null) {
-        releaseExitBuffer();
-      } else if (!isHidden()) {
+      if (exitStartedAt === null && !isHidden()) {
         scheduleTypingIdle(time);
         if (!activeIdle && !idleExit && !pendingSleep) scheduleIdleTick(performance.now());
       }
@@ -1866,7 +1854,6 @@ async function startBearScene(
       resetInput(true, true);
       clearKeyProjections();
       clearMouseClickEffects();
-      prepareExitFrames(render);
       exitStartedAt = performance.now();
       clearRestTimer();
       syncPassThroughHover();
@@ -1905,7 +1892,6 @@ async function startBearScene(
       const transient = adaptive && windowVisible;
       releaseInteractionLayers(transient);
       if (transient) hiddenLayerTimer = window.setTimeout(releaseInteractionLayers, 3000);
-      releaseExitBuffer();
       return;
     }
     armRestTimer(restDueAt);

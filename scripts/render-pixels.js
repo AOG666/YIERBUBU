@@ -1,4 +1,4 @@
-// Loaded by check-rendering.sh alongside the unmodified and current bundles.
+// Loaded by check-rendering.sh alongside the reference and current bundles.
 window.addEventListener('load', () => {
   let frames = 0;
   let standalone = 0;
@@ -159,7 +159,7 @@ window.addEventListener('load', () => {
         for (let at = start; at < end; ) {
           const next = until(at);
           if (!(next > at && next <= end)) throw new Error('Invalid frame deadline at ' + at);
-          check('held sprite ' + at, (lib, ctx) => draw(lib, ctx, lib === current ? at : next - .01));
+          check('held pose ' + at, (lib, ctx) => draw(lib, ctx, lib === current ? at : next - .01));
           at = next + .01;
         }
       }
@@ -217,7 +217,6 @@ window.addEventListener('load', () => {
   }
 
   try {
-    if (!current.switchSpritesReady() || !reference.switchSpritesReady()) throw new Error('Switch sprites missing');
     // Fractional device scales that exercise subpixel key edges.
     compare(337, '一二', '87', false);
     compare(670, '一二', '104', true);
