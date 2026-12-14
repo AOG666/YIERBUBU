@@ -77,18 +77,26 @@ void observe_pet_exposure(NSWindow *window) {
 }
 
 bool pet_low_power_mode(void) {
-    if (@available(macOS 12.0, *)) return NSProcessInfo.processInfo.lowPowerModeEnabled;
+    if ([NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){12, 0, 0}]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+        return NSProcessInfo.processInfo.lowPowerModeEnabled;
+#pragma clang diagnostic pop
+    }
     return false;
 }
 
 bool install_pet_dock_menu(void) {
-    if (@available(macOS 12.0, *)) {
+    if ([NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){12, 0, 0}]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
         [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoPowerStateDidChangeNotification
                                                        object:nil queue:NSOperationQueue.mainQueue
                                                    usingBlock:^(NSNotification *note) {
             (void)note;
             pet_power_changed(pet_low_power_mode());
         }];
+#pragma clang diagnostic pop
     }
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                                    object:nil queue:NSOperationQueue.mainQueue

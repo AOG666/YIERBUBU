@@ -223,6 +223,7 @@ struct PetMenuAnchor {
     anchor_x: f64,
     anchor_y: f64,
     area: Option<(f64, f64, f64, f64)>,
+    #[cfg(windows)]
     min_ratio: f64,
 }
 
@@ -1813,8 +1814,6 @@ fn show_pet_menu(
         area: None,
         #[cfg(windows)]
         min_ratio: scale,
-        #[cfg(target_os = "macos")]
-        min_ratio: 1.0,
     };
     #[cfg(windows)]
     let mut target_size: Option<PhysicalSize<u32>> = None;
