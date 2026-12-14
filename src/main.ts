@@ -405,7 +405,12 @@ async function startBearScene(
       event.preventDefault();
       resetMouseButtons();
       clearMouseClickEffects(80);
-      void core.invoke('open_pet_menu', { x: event.clientX, y: event.clientY }).catch((error: unknown) => {
+      void core.invoke('open_pet_menu', {
+        x: event.clientX,
+        y: event.clientY,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+      }).catch((error: unknown) => {
         console.error('打开桌宠菜单失败', error);
         status.textContent = '打开桌宠菜单失败';
       });

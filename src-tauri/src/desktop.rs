@@ -2,7 +2,7 @@ use std::{fs, io, path::PathBuf, sync::Mutex, time::Duration};
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     OnceLock,
 };
 
@@ -217,6 +217,35 @@ impl SettingsFile {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy)]
+struct PetMenuAnchor {
+    anchor_x: f64,
+    anchor_y: f64,
+    area: Option<(f64, f64, f64, f64)>,
+    min_ratio: f64,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl PetMenuAnchor {
+    fn place(
+        self,
+        width: f64,
+        height: f64,
+        root_width: f64,
+        fallback_expand: bool,
+    ) -> (f64, f64, bool) {
+        if let Some((start_x, start_y, span_w, span_h)) = self.area {
+            let (left, expand_left) =
+                place_menu_horizontal(self.anchor_x, width, root_width, start_x, span_w);
+            let top = fit_menu_axis(self.anchor_y, height, start_y, span_h);
+            (left, top, expand_left)
+        } else {
+            (self.anchor_x, self.anchor_y, fallback_expand)
+        }
+    }
+}
+
 pub struct Desktop {
     file: Mutex<SettingsFile>,
     base_size: LogicalSize<f64>,
@@ -235,6 +264,10 @@ pub struct Desktop {
     tray_items: OnceLock<TrayItems>,
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_window: Mutex<()>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pet_menu_anchor: Mutex<Option<PetMenuAnchor>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    pet_menu_layout_seq: AtomicU64,
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_expand_left: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
@@ -803,6 +836,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         tray_items: OnceLock::new(),
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_window: Mutex::new(()),
+        #[cfg(any(windows, target_os = "macos"))]
+        pet_menu_anchor: Mutex::new(None),
+        #[cfg(any(windows, target_os = "macos"))]
+        pet_menu_layout_seq: AtomicU64::new(0),
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_expand_left: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos"))]
@@ -1611,35 +1648,153 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
     apply().map_err(|e| e.to_string())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-#[tauri::command]
-pub async fn open_pet_menu(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("请从桌宠打开菜单".into());
+#[cfg(windows)]
+fn windows_text_scale() -> f64 {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+            REG_DWORD, REG_VALUE_TYPE,
+        },
+    };
+
+    let mut key = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Accessibility"),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if opened.is_err() {
+        return 1.0;
     }
-    async_runtime::spawn_blocking(move || show_pet_menu(&window, x, y))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    let mut value = 100u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            key,
+            w!("TextScaleFactor"),
+            None,
+            Some(&mut kind),
+            Some(std::ptr::from_mut(&mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if queried.is_ok() && kind == REG_DWORD && size == std::mem::size_of::<u32>() as u32 {
+        (f64::from(value) / 100.0).clamp(1.0, 2.25)
+    } else {
+        1.0
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
+fn compute_pet_menu_size(
+    required_css: (f64, f64),
+    viewport_css: (f64, f64),
+    current_native: (f64, f64),
+    root_css_width: f64,
+    min_ratio: f64,
+    max_native: Option<(f64, f64)>,
+) -> Option<(f64, f64, f64)> {
+    let (req_w, req_h) = required_css;
+    let (vp_w, vp_h) = viewport_css;
+    let (cur_w, cur_h) = current_native;
+    if ![req_w, req_h, vp_w, vp_h, cur_w, cur_h, root_css_width]
+        .into_iter()
+        .all(|value| value.is_finite() && value > 0.0)
+    {
+        return None;
+    }
+    let floor = if min_ratio.is_finite() && min_ratio > 0.0 {
+        min_ratio
+    } else {
+        1.0
+    };
+    let ratio_x = (cur_w / vp_w).clamp(floor, 6.0);
+    let ratio_y = (cur_h / vp_h).clamp(floor, 6.0);
+    let mut width = (req_w * ratio_x).ceil();
+    let mut height = (req_h * ratio_y).ceil();
+    if let Some((max_w, max_h)) = max_native {
+        if max_w > 0.0 {
+            width = width.min(max_w.floor().max(1.0));
+        }
+        if max_h > 0.0 {
+            height = height.min(max_h.floor().max(1.0));
+        }
+    }
+    let root_width = (root_css_width * ratio_x).ceil().min(width);
+    Some((width, height, root_width))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub async fn open_pet_menu(
+    window: WebviewWindow,
+    x: f64,
+    y: f64,
+    viewport_width: Option<f64>,
+    viewport_height: Option<f64>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("请从桌宠打开菜单".into());
+    }
+    async_runtime::spawn_blocking(move || {
+        show_pet_menu(&window, x, y, viewport_width, viewport_height)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_pet_menu(
+    window: &WebviewWindow,
+    x: f64,
+    y: f64,
+    viewport_width: Option<f64>,
+    viewport_height: Option<f64>,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
     use tauri::LogicalPosition;
+    #[cfg(windows)]
+    use tauri::PhysicalSize;
 
     let app = window.app_handle();
     let desktop = app.state::<Desktop>();
     let _guard = desktop.pet_menu_window.lock().unwrap();
 
     let scale = window.scale_factor()?;
-    let origin = window.inner_position()?.to_logical::<f64>(scale);
-    let anchor = LogicalPosition::new(origin.x + x, origin.y + y);
-
     // Windows locates monitors in physical pixels; CoreGraphics uses screen points.
     #[cfg(windows)]
-    let point = anchor.to_physical::<f64>(scale);
+    let point = {
+        let inner_pos = window.inner_position()?;
+        let inner_size = window.inner_size()?;
+        let scale_x = viewport_width
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| f64::from(inner_size.width) / v)
+            .unwrap_or(scale);
+        let scale_y = viewport_height
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| f64::from(inner_size.height) / v)
+            .unwrap_or(scale);
+        PhysicalPosition::new(
+            f64::from(inner_pos.x) + x * scale_x,
+            f64::from(inner_pos.y) + y * scale_y,
+        )
+    };
     #[cfg(target_os = "macos")]
-    let point = anchor;
+    let point = {
+        let _ = (viewport_width, viewport_height);
+        let origin = window.inner_position()?.to_logical::<f64>(scale);
+        LogicalPosition::new(origin.x + x, origin.y + y)
+    };
 
     let config = app
         .config()
@@ -1649,34 +1804,61 @@ fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
         .find(|w| w.label == "pet-menu")
         .expect("pet menu config");
 
-    let mut left = point.x;
-    let mut top = point.y;
-    let mut expand_left = false;
-    if let Some(monitor) = window
-        .monitor_from_point(left, top)?
+    #[cfg(windows)]
+    let text_scale = windows_text_scale();
+
+    let mut anchor = PetMenuAnchor {
+        anchor_x: point.x,
+        anchor_y: point.y,
+        area: None,
+        #[cfg(windows)]
+        min_ratio: scale,
+        #[cfg(target_os = "macos")]
+        min_ratio: 1.0,
+    };
+    #[cfg(windows)]
+    let mut target_size: Option<PhysicalSize<u32>> = None;
+
+    let (left, top, expand_left) = if let Some(monitor) = window
+        .monitor_from_point(point.x, point.y)?
         .or(window.current_monitor()?)
     {
         let area = monitor.work_area();
         let dpi = monitor.scale_factor();
         #[cfg(windows)]
-        let (start, span, size, root_width) = (
-            area.position.cast::<f64>(),
-            area.size.cast::<f64>(),
-            LogicalSize::new(config.width, config.height).to_physical::<f64>(dpi),
-            PET_MENU_ROOT_WIDTH * dpi,
-        );
+        let (start, span, width, height, root_width) = {
+            anchor.min_ratio = dpi;
+            let start = area.position.cast::<f64>();
+            let span = area.size.cast::<f64>();
+            let raw = LogicalSize::new(config.width * text_scale, config.height * text_scale)
+                .to_physical::<f64>(dpi);
+            let width = raw.width.ceil().min(span.width.floor().max(1.0));
+            let height = raw.height.ceil().min(span.height.floor().max(1.0));
+            target_size = Some(PhysicalSize::new(width as u32, height as u32));
+            (
+                start,
+                span,
+                width,
+                height,
+                (PET_MENU_ROOT_WIDTH * text_scale * dpi).ceil().min(width),
+            )
+        };
         #[cfg(target_os = "macos")]
-        let (start, span, size, root_width) = (
+        let (start, span, width, height, root_width) = (
             area.position.to_logical::<f64>(dpi),
             area.size.to_logical::<f64>(dpi),
-            LogicalSize::new(config.width, config.height),
+            config.width,
+            config.height,
             PET_MENU_ROOT_WIDTH,
         );
-        (left, expand_left) =
-            place_menu_horizontal(left, size.width, root_width, start.x, span.width);
-        top = fit_menu_axis(top, size.height, start.y, span.height);
-    }
+        anchor.area = Some((start.x, start.y, span.width, span.height));
+        anchor.place(width, height, root_width, false)
+    } else {
+        (point.x, point.y, false)
+    };
 
+    *desktop.pet_menu_anchor.lock().unwrap() = Some(anchor);
+    desktop.pet_menu_layout_seq.fetch_add(1, Ordering::Relaxed);
     desktop
         .pet_menu_expand_left
         .store(expand_left, Ordering::Relaxed);
@@ -1702,14 +1884,138 @@ fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
     };
 
     #[cfg(windows)]
-    menu.set_position(PhysicalPosition::new(
-        left.round() as i32,
-        top.round() as i32,
-    ))?;
+    {
+        let target_pos = PhysicalPosition::new(left.round() as i32, top.round() as i32);
+        menu.set_position(target_pos)?;
+        if let Some(size) = target_size {
+            // Re-apply physical size and position after moving to the target monitor so
+            // mixed-DPI monitors and Windows accessibility text scaling never clip submenus.
+            menu.set_size(size)?;
+            menu.set_position(target_pos)?;
+        }
+    }
     #[cfg(target_os = "macos")]
     menu.set_position(LogicalPosition::new(left, top))?;
     menu.show()?;
     menu.set_focus()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub async fn fit_pet_menu(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    root_width: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    layout_seq: u64,
+) -> Result<bool, String> {
+    if window.label() != "pet-menu" {
+        return Err("请从桌宠菜单调整尺寸".into());
+    }
+    async_runtime::spawn_blocking(move || {
+        apply_pet_menu_fit(
+            &window,
+            width,
+            height,
+            root_width,
+            viewport_width,
+            viewport_height,
+            layout_seq,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn apply_pet_menu_fit(
+    menu: &WebviewWindow,
+    width: f64,
+    height: f64,
+    root_width: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    layout_seq: u64,
+) -> tauri::Result<bool> {
+    #[cfg(target_os = "macos")]
+    use tauri::LogicalPosition;
+    #[cfg(windows)]
+    use tauri::PhysicalSize;
+
+    let app = menu.app_handle();
+    let desktop = app.state::<Desktop>();
+    let _guard = desktop.pet_menu_window.lock().unwrap();
+
+    let fallback_expand = desktop.pet_menu_expand_left.load(Ordering::Relaxed);
+    if desktop.pet_menu_layout_seq.load(Ordering::Relaxed) != layout_seq {
+        return Ok(fallback_expand);
+    }
+
+    let anchor = *desktop.pet_menu_anchor.lock().unwrap();
+    let max_native = anchor.and_then(|a| a.area.map(|(_, _, w, h)| (w, h)));
+    #[cfg(windows)]
+    let min_ratio = anchor.map(|a| a.min_ratio).unwrap_or(1.0);
+    #[cfg(target_os = "macos")]
+    let min_ratio = 1.0;
+
+    #[cfg(windows)]
+    let current_native = {
+        let inner = menu.inner_size()?;
+        (f64::from(inner.width), f64::from(inner.height))
+    };
+    #[cfg(target_os = "macos")]
+    let current_native = {
+        let scale = menu.scale_factor()?;
+        let inner = menu.inner_size()?.to_logical::<f64>(scale);
+        (inner.width, inner.height)
+    };
+
+    let Some((target_w, target_h, target_root_w)) = compute_pet_menu_size(
+        (width, height),
+        (viewport_width, viewport_height),
+        current_native,
+        root_width,
+        min_ratio,
+        max_native,
+    ) else {
+        return Ok(fallback_expand);
+    };
+
+    let (target_pos, expand_left) = if let Some(anchor) = anchor {
+        let (left, top, expand_left) =
+            anchor.place(target_w, target_h, target_root_w, fallback_expand);
+        (Some((left, top)), expand_left)
+    } else {
+        (None, fallback_expand)
+    };
+
+    desktop.pet_menu_layout_seq.fetch_add(1, Ordering::Relaxed);
+    desktop
+        .pet_menu_expand_left
+        .store(expand_left, Ordering::Relaxed);
+
+    #[cfg(windows)]
+    {
+        menu.set_size(PhysicalSize::new(target_w as u32, target_h as u32))?;
+        if let Some((left, top)) = target_pos {
+            menu.set_position(PhysicalPosition::new(
+                left.round() as i32,
+                top.round() as i32,
+            ))?;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        menu.set_size(LogicalSize::new(target_w, target_h))?;
+        if let Some((left, top)) = target_pos {
+            menu.set_position(LogicalPosition::new(left, top))?;
+        }
+    }
+
+    Ok(expand_left)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -1731,6 +2037,8 @@ pub fn destroy_pet_menu(app: &AppHandle) {
         return;
     };
     let _guard = desktop.pet_menu_window.lock().unwrap();
+    *desktop.pet_menu_anchor.lock().unwrap() = None;
+    desktop.pet_menu_layout_seq.fetch_add(1, Ordering::Relaxed);
     desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     if let Some(menu) = app.get_webview_window("pet-menu") {
         let _ = menu.hide();
@@ -1780,6 +2088,7 @@ pub struct PetMenuState {
     paused: bool,
     character: Character,
     expand_left: bool,
+    layout_seq: u64,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -1789,6 +2098,7 @@ pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
         character: desktop.file.lock().unwrap().saved.preferences.character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
+        layout_seq: desktop.pet_menu_layout_seq.load(Ordering::Relaxed),
     }
 }
 
@@ -1821,7 +2131,13 @@ pub async fn open_pet_menu(app: AppHandle) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-pub async fn open_pet_menu(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+pub async fn open_pet_menu(
+    window: WebviewWindow,
+    x: f64,
+    y: f64,
+    _viewport_width: Option<f64>,
+    _viewport_height: Option<f64>,
+) -> Result<(), String> {
     if window.label() != "main" {
         return Err("请从桌宠打开菜单".into());
     }
@@ -2531,6 +2847,70 @@ mod tests {
         );
         assert_eq!(fit_menu_axis(900.0, 234.0, 0.0, 1080.0), 666.0);
         assert_eq!(fit_menu_axis(200.0, 234.0, 0.0, 1080.0), 200.0);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn computes_pet_menu_size_for_text_scaling_and_dpi_mismatch() {
+        // Windows 125% text scale zooms WebView2 viewport (426 -> 340.8) while HWND stays 426x234.
+        assert_eq!(
+            compute_pet_menu_size(
+                (426.0, 234.0),
+                (340.8, 187.2),
+                (426.0, 234.0),
+                180.0,
+                1.0,
+                Some((1920.0, 1040.0)),
+            ),
+            Some((533.0, 293.0, 225.0))
+        );
+        // Font inflation grows CSS menu width/height without zooming viewport on 150% DPI monitor.
+        assert_eq!(
+            compute_pet_menu_size(
+                (540.0, 290.0),
+                (639.0, 351.0),
+                (959.0, 527.0),
+                215.0,
+                1.5,
+                Some((2560.0, 1400.0)),
+            ),
+            Some((811.0, 436.0, 323.0))
+        );
+        // Stale viewport (639x351) after window already shrank to 437x292 never scales below min_ratio.
+        assert_eq!(
+            compute_pet_menu_size(
+                (437.0, 292.0),
+                (639.0, 351.0),
+                (437.0, 292.0),
+                180.0,
+                1.0,
+                Some((1920.0, 1040.0)),
+            ),
+            Some((437.0, 292.0, 180.0))
+        );
+        // Clamps cleanly to monitor work area on very small screens.
+        assert_eq!(
+            compute_pet_menu_size(
+                (600.0, 400.0),
+                (300.0, 200.0),
+                (600.0, 400.0),
+                240.0,
+                1.0,
+                Some((800.0, 600.0)),
+            ),
+            Some((800.0, 600.0, 480.0))
+        );
+        assert_eq!(
+            compute_pet_menu_size(
+                (426.0, 234.0),
+                (0.0, 234.0),
+                (426.0, 234.0),
+                180.0,
+                1.0,
+                None,
+            ),
+            None
+        );
     }
 
     #[cfg(target_os = "linux")]
