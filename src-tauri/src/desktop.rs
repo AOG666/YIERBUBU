@@ -822,6 +822,13 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     {
         config.skip_taskbar = true;
     }
+    #[cfg(windows)]
+    {
+        // Let tao's WM_GETMINMAXINFO handler override Windows' default SM_CXMINTRACK floor
+        // so small pet scales (down to 25%) are never widened into a stretched aspect ratio.
+        config.min_width = Some(1.0);
+        config.min_height = Some(1.0);
+    }
     config.width = size.width;
     config.height = size.height;
     config.always_on_top = initial.always_on_top;
@@ -870,6 +877,13 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Err(error) = result {
         eprintln!("failed to restore pet position: {error}");
+    }
+    #[cfg(windows)]
+    // CreateWindowExW fires its first WM_GETMINMAXINFO before tao attaches userdata,
+    // clamping widths below SM_CXMINTRACK. Re-apply the target size now that min_width
+    // and min_height are active and the window is on its target monitor.
+    if let Err(error) = window.set_size(size) {
+        eprintln!("failed to apply initial pet size: {error}");
     }
     #[cfg(windows)]
     setup_tray(app, &tray)?;
