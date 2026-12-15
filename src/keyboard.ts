@@ -26,7 +26,6 @@ interface KeyPosition {
 export interface KeyPlacement extends Omit<KeySpec, 'units' | 'heightUnits'> {
   width: number;
   height: number;
-  directTap: boolean;
   normal: KeyPosition;
   reversed: KeyPosition;
 }
@@ -70,8 +69,6 @@ const punctuationCodes: Record<string, string> = {
   '`': 'Backquote', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight',
   ';': 'Semicolon', "'": 'Quote', ',': 'Comma', '.': 'Period', '/': 'Slash',
 };
-// 反斜杠是单独排布的宽键。按物理键码区分主键区标点和小键盘上的同名符号。
-const punctuationKeys = new Set([...Object.values(punctuationCodes), 'Backslash']);
 
 function keys(labels: string): KeySpec[] {
   return [...labels].map(label => ({
@@ -343,7 +340,11 @@ export function referenceKeyPoint(pressDepth: number): DOMPoint {
   });
 }
 
-const mainBlockUnits = 15;
+// 98 键配列的方向键挤进了主键区的列范围，用物理键码区分两个区域。
+const sideKeyCodes = new Set([
+  ...[...stdNavRow0, ...stdNavRow1, ...stdNavRow2, ...mediaRow108].map(key => key.code),
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'NumLock',
+]);
 // 长键盘的字母区偏在一侧，将分界移到 H / J 之间，让 Y、H、N 由就近的爪子敲。
 const normalLeftSplitU = [7.1, 7.0, 7.5, 7.75, 8.25, 10.0];
 const typingHomeCenterU = 6.75;
@@ -381,7 +382,7 @@ function buildLayout(spec: LayoutSpec): BuiltLayout {
       const cellWidth = units * unitWidth;
       const width = cellWidth - keyGap;
       const height = (heightUnits - 1) * rowPitch + keyHeight;
-      const centerU = cursorU + units / 2;
+      const leftHand = cursorU + units / 2 < normalLeftSplitU[rowIndex];
       const normalScreenX = projection.transformPoint({ x: startX + width / 2, y: rowY + height / 2 }).x;
       const reversedX = deckWidth - startX - width;
       const reversedY = deckHeight - rowY - height - capDepth;
@@ -390,17 +391,16 @@ function buildLayout(spec: LayoutSpec): BuiltLayout {
         ...key,
         width,
         height,
-        directTap: key.code.startsWith('Key') || punctuationKeys.has(key.code),
         normal: {
           x: startX,
           y: rowY,
-          hand: centerU < normalLeftSplitU[rowIndex] ? 'left' : 'right',
+          hand: leftHand ? 'left' : 'right',
           facing: facingAt(normalScreenX),
         },
         reversed: {
           x: reversedX,
           y: reversedY,
-          hand: key.code === 'Space' ? 'right' : reversedScreenX < keyboardCenterX + 8 ? 'left' : 'right',
+          hand: leftHand ? 'right' : 'left',
           facing: facingAt(reversedScreenX),
         },
       });
@@ -440,7 +440,7 @@ export function keyForCode(code: string, layout: KeyboardLayout = defaultKeyboar
 }
 
 export function isMainTypingKey(key: KeyPlacement): boolean {
-  return key.normal.x + key.width / 2 < padding + mainBlockUnits * unitWidth;
+  return !key.code.startsWith('Numpad') && !sideKeyCodes.has(key.code);
 }
 
 export function typingShiftFor(layout: KeyboardLayout, devicesFacePet: boolean): number {
@@ -452,12 +452,6 @@ export function typingShiftFor(layout: KeyboardLayout, devicesFacePet: boolean):
 
 export function keyPosition(key: KeyPlacement, devicesFacePet: boolean): KeyPosition {
   return devicesFacePet ? key.reversed : key.normal;
-}
-
-export function keyHand(key: KeyPlacement, devicesFacePet: boolean, expandedMousePaw: boolean): Hand {
-  // 鼠标未移动时，两只爪子随字母区一起换边。
-  if (devicesFacePet && expandedMousePaw) return key.normal.hand === 'left' ? 'right' : 'left';
-  return keyPosition(key, devicesFacePet).hand;
 }
 
 export function keyAtPoint(

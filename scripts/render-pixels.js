@@ -265,23 +265,61 @@ window.addEventListener('load', () => {
     }
   }
 
-  // The keycap can light up correctly even when the paw misses it.
+  // Confirm all expected physical keys exist in every layout.
   function checkTypingTargets(layout) {
     const codes = [
+      'Escape', ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)),
       ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter),
-      'Backquote', 'Minus', 'Equal', 'BracketLeft', 'BracketRight', 'Backslash',
-      'Semicolon', 'Quote', 'Comma', 'Period', 'Slash',
+      ...Array.from('0123456789', digit => 'Digit' + digit),
+      'Backquote', 'Minus', 'Equal', 'Backspace', 'Tab', 'BracketLeft', 'BracketRight', 'Backslash',
+      'CapsLock', 'Semicolon', 'Quote', 'Enter', 'ShiftLeft', 'Comma', 'Period', 'Slash', 'ShiftRight',
+      'ControlLeft', 'AltLeft', 'Space', 'Delete', 'Home', 'PageUp', 'PageDown',
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
     ];
     for (const code of codes) {
-      if (!current.keyForCode(code, layout)?.directTap) throw new Error(layout + ' missed ' + code);
+      if (!current.keyForCode(code, layout)) throw new Error(layout + ' missed ' + code);
     }
     for (const key of current.testKeys(layout)) {
-      if (key.code.startsWith('Numpad') && key.directTap) throw new Error(layout + ' reached for ' + key.code);
+      const { code } = key;
+      if (current.keyPosition(key, false).hand === current.keyPosition(key, true).hand) {
+        throw new Error(layout + ' did not swap hands for ' + code);
+      }
+      if (/^(Arrow|Numpad|NumLock|Delete|Home|End|Insert|Page)/.test(code) && current.isMainTypingKey(key)) {
+        throw new Error(layout + ' misplaced side key ' + code);
+      }
+      if (/^Key/.test(code) && !current.isMainTypingKey(key)) throw new Error(layout + ' misplaced letter ' + code);
     }
+  }
+
+  // Pressing a right-side key as the chair swivels back used to snap both ears
+  // to their desk positions on the first nonzero quantized head turn.
+  function checkFishingEars() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 500;
+    const ctx = canvas.getContext('2d');
+    const desk = { keyboardLayout: '108', devicesFacePet: false, mouse: current.mouseHomeFor('108'), pressDepths: new Map() };
+    for (const character of ['一二', '布布']) {
+      for (const frame of [23, 24]) {
+        ctx.clearRect(0, 0, 600, 500);
+        const chair = current.fishingChairMotion(1 - frame * 1000 / 60 / 1340);
+        const head = current.drawBearScene(ctx, null, null, desk, character, 'left', { x: 0, y: 0, amount: 0 },
+          null, chair, 1, null, false, { x: 20, y: 2 });
+        // Sample points on the exposed part of each ear in head coordinates.
+        for (const [x, y] of [[85, 24], [200, 53]]) {
+          const point = head.transform.transformPoint({ x, y });
+          if (!ctx.isPointInPath(head.path, x, y) || !ctx.getImageData(point.x, point.y, 1, 1).data[3]) {
+            throw new Error(character + ' lost ear at ' + x + ' on fishing exit frame ' + frame);
+          }
+        }
+      }
+    }
+    canvas.width = 0;
   }
 
   try {
     checkLegacyCanvas();
+    checkFishingEars();
     const layouts = ['87', '98', '104', '108'];
     for (const layout of layouts) checkTypingTargets(layout);
     // Fractional device scales that exercise subpixel key edges.
