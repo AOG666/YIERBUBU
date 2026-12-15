@@ -2,19 +2,19 @@ import './style.css';
 import { idleInterval, MotionCadence } from './renderCadence';
 import {
   defaultKeyboardLayout, isKeyboardLayout, isMainTypingKey, keyAtPoint, keyForCode, keyHand, keyPoint, keyPosition,
-  type KeyboardLayout, type KeyPlacement,
+  typingShiftFor, type Hand, type KeyboardLayout, type KeyPlacement,
 } from './keyboard';
 import {
   addMouseClickEffect, drawMouseClickEffects, emptyMouseButtonDepths, mouseGripPoint, mouseHomeFor,
   type MouseButton, type MouseClickEffect, type MousePosition,
 } from './mouse';
 import {
-  drawBearScene, drawSceneChair, releaseInteractionLayers, scene,
+  drawBearScene, drawSceneChair, releaseInteractionLayers, scene, shortTapPoint, typingHover,
   type Character, type HeadHitArea, type HeadRubMotion, type PawMotion,
 } from './bearScene';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from './fishing';
 import { fishingChairMotion, fishingEnterMs, fishingHandoff } from './fishingChairMotion';
-import { smoothStep } from './drawUtils';
+import { mix, smoothStep } from './drawUtils';
 import {
   bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
   isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
@@ -44,9 +44,17 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 
+// 按键进度从 0 到 1。重敲时只需抬到接触点上方，不必整只爪子收回。
 const contactProgress = 0.75;
-const minTapProgress = 0.94;
-const changeKeySeconds = 0.06;
+const repeatLiftProgress = 0.46;
+const repeatLiftSeconds = 0.065;
+const keyReleaseSeconds = 0.14;
+const keyPressSeconds = 0.098;
+const chordPressSeconds = 0.085;
+const mouseReachSeconds = 0.215;
+const fullTravelDistance = 130;
+// 悬停高度的趋近速率（每秒）。连续输入时回落更慢，便于下一次换手。
+const hoverRate = { raise: 22, singleRelease: 20, consecutiveRelease: 6 };
 const mouseIdleDelayMs = 350;
 const typingIdleDelayMs = 450;
 const keyReleaseForMouse = 0.38;
@@ -77,6 +85,7 @@ interface KeyMotion {
   holds: number;
   progress: number;
   completingTap: boolean;
+  lifting: boolean;
   expandedMousePaw: boolean;
 }
 
@@ -101,7 +110,7 @@ function mouseButtonFromDom(button: number): MouseButton | undefined {
 }
 
 interface HandTarget {
-  id: KeyPlacement | 'mouse';
+  id: KeyPlacement | 'mouse' | 'hover';
   pose: PawMotion;
 }
 
@@ -110,6 +119,7 @@ interface HandMotion {
   pose: PawMotion | null;
   from: PawMotion | null;
   travel: number;
+  keyDistance: number;
 }
 
 interface HeadRubGesture {
@@ -215,19 +225,6 @@ function pressDepthAt(progress: number): number {
   return Math.max(0, (progress - contactProgress) / (1 - contactProgress));
 }
 
-function keyTarget(motion: KeyMotion | null, devicesFacePet: boolean, keyboardLayout: KeyboardLayout): HandTarget | null {
-  if (!motion) return null;
-  const depth = pressDepthAt(motion.progress);
-  return {
-    id: motion.key,
-    pose: {
-      aim: keyPoint(motion.key, depth, devicesFacePet, keyboardLayout),
-      swing: Math.min(1, motion.progress / contactProgress),
-      pressDepth: depth,
-    },
-  };
-}
-
 function updateHand(hand: HandMotion, target: HandTarget | null, seconds: number): boolean {
   if (!target) {
     hand.target = null;
@@ -238,21 +235,31 @@ function updateHand(hand: HandMotion, target: HandTarget | null, seconds: number
 
   const next = target.pose;
   if (hand.target !== target.id) {
+    const from = hand.pose;
+    hand.keyDistance = hand.target !== 'mouse' && target.id !== 'mouse' && from
+      ? Math.min(1, Math.hypot(next.aim.x - from.aim.x, next.aim.y - from.aim.y) / fullTravelDistance) : 0;
     hand.target = target.id;
     hand.from = hand.pose;
     hand.travel = 0;
   }
 
-  // 同一只爪换键或在键盘和鼠标之间切换时，从当前画面接着走。
-  hand.travel = Math.min(1, hand.travel + seconds / changeKeySeconds);
+  // 落键前完成横移，转去拿鼠标时留出屈臂的时间。
+  const travelSeconds = target.id === 'mouse' ? mouseReachSeconds
+    : chordPressSeconds * contactProgress * (0.65 + 0.35 * hand.keyDistance);
+  hand.travel = Math.min(1, hand.travel + seconds / travelSeconds);
   if (hand.from && hand.travel < 1) {
-    const mix = hand.travel * hand.travel * (3 - 2 * hand.travel);
+    const t = smoothStep(hand.travel);
     const from = hand.from;
+    const arc = Math.sin(Math.PI * t);
+    const betweenKeys = !from.mouseGrip && target.id !== 'mouse';
     hand.pose = {
-      aim: { x: from.aim.x + (next.aim.x - from.aim.x) * mix, y: from.aim.y + (next.aim.y - from.aim.y) * mix },
-      swing: Math.max(0, from.swing + (next.swing - from.swing) * mix - 0.26 * Math.sin(Math.PI * mix)),
-      pressDepth: from.pressDepth + (next.pressDepth - from.pressDepth) * mix,
-      mouseGrip: (from.mouseGrip ?? 0) * (1 - mix) + (next.mouseGrip ?? 0) * mix,
+      aim: {
+        x: mix(from.aim.x, next.aim.x, t),
+        y: mix(from.aim.y, next.aim.y, t) - (betweenKeys ? 3 + 5 * hand.keyDistance : 0) * arc,
+      },
+      swing: Math.max(0, mix(from.swing, next.swing, t) - (betweenKeys ? 0 : 0.26 * arc)),
+      pressDepth: mix(from.pressDepth, next.pressDepth, t),
+      mouseGrip: mix(from.mouseGrip ?? 0, next.mouseGrip ?? 0, t),
     };
     return true;
   }
@@ -441,7 +448,7 @@ async function startBearScene(
     middle: { held: false, progress: 0, completingTap: false },
   };
   const mouseClickEffects: MouseClickEffect[] = [];
-  const left: HandMotion = { target: null, pose: null, from: null, travel: 1 };
+  const left: HandMotion = { target: null, pose: null, from: null, travel: 1, keyDistance: 0 };
   const right: HandMotion = { ...left };
   const headRub: HeadRubMotion = { x: 0, y: 0, amount: 0 };
   const cheekPinch: CheekPinchMotion = { x: 0, y: 0, amount: 0, returning: false };
@@ -459,7 +466,9 @@ async function startBearScene(
   let rightMainUntil = -Infinity;
   let typingIdleTimer: number | undefined;
   let typingIdleAt = Infinity;
-  let typingLean = 0;
+  const typingOffset = { x: 0, y: 0 };
+  const typingGaze = { x: 0, y: 0 };
+  let typingReady = 0;
   let frameId: number | null = null;
   let heldFrameTimer: number | undefined;
   let holdUntil = 0;
@@ -945,8 +954,8 @@ async function startBearScene(
       return;
     }
     if (!fishing || amount === 0) {
-      headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, facing, headRub, sweatMotion,
-        undefined, 1, deskIdle, false, undefined, typingLean, true);
+      headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, 'left', headRub, sweatMotion,
+        undefined, 1, deskIdle, false, deskIdle ? undefined : typingGaze, typingOffset, true);
       drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
       return;
     }
@@ -968,7 +977,7 @@ async function startBearScene(
       return;
     }
     headHitArea = drawBearScene(ctx, left.pose, right.pose, workstation, character, facing,
-      headRub, sweatMotion, amount === 0 ? restingChair : fishingChairMotion(amount), 1, null, false, undefined, typingLean);
+      headRub, sweatMotion, amount === 0 ? restingChair : fishingChairMotion(amount), 1, null, false, undefined, typingOffset);
     drawMouseClickEffects(ctx, mouseClickEffects, character === '一二', now, scene.width);
   }
 
@@ -1130,33 +1139,107 @@ async function startBearScene(
     render();
   }
 
-  function keyForMousePaw(mouseActive: boolean): KeyMotion | null {
-    let target: KeyMotion | null = null;
-    // 右爪在画面左侧。交给鼠标后，按键剩余的回弹不再抢回这只爪。
-    for (const motion of motions.values()) {
-      if (keyHand(motion.key, workstation.devicesFacePet, motion.expandedMousePaw) !== 'left') continue;
-      const finishingRelease = !mouseActive && left.target === motion.key;
-      if (motion.holds > 0 || motion.completingTap || motion.progress > keyReleaseForMouse || finishingRelease) {
-        target = motion;
-      }
-    }
-    return target;
+  function needsPaw(motion: KeyMotion): boolean {
+    return motion.holds > 0 || motion.completingTap || motion.progress > keyReleaseForMouse;
   }
 
-  function updateScene(seconds: number, immediate = false): boolean {
+  function mousePawIsTyping(): boolean {
+    if (hasHeldMouseButton()) return false;
+    for (const motion of motions.values()) {
+      if (needsPaw(motion) && keyHand(motion.key, workstation.devicesFacePet, motion.expandedMousePaw) === 'left') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function mouseTarget(active: boolean, typing: boolean, seconds: number, immediate: boolean): HandTarget | null {
+    if (!active && left.target !== 'mouse') return null;
+    const current = left.pose?.swing ?? 0;
+    const duration = !active && typing ? keyPressSeconds : mouseReachSeconds;
+    const step = immediate ? 1 : seconds / duration;
+    const swing = active ? Math.min(1, current + step) : Math.max(0, current - step);
+    if (!swing) return null;
+
+    const buttons = workstation.mouseButtons;
+    return {
+      id: 'mouse',
+      pose: {
+        aim: mouseGripPoint(mouse, workstation.devicesFacePet, buttons),
+        swing,
+        pressDepth: Math.max(buttons.left, buttons.right, buttons.middle) * 0.25,
+        mouseGrip: 1,
+      },
+    };
+  }
+
+  function keyTarget(side: Hand, motion: KeyMotion | null, other: KeyMotion | null): HandTarget | null {
     const { devicesFacePet, keyboardLayout } = workstation;
-    const mouseActive = mouseIdleTimer !== undefined || hasHeldMouseButton();
-    workstation.mouseButtons.left = mouseButtons.left.progress;
-    workstation.mouseButtons.right = mouseButtons.right.progress;
-    workstation.mouseButtons.middle = mouseButtons.middle.progress;
-    const leftKeyMotion = keyForMousePaw(mouseActive);
-    let leftTarget = keyTarget(leftKeyMotion, devicesFacePet, keyboardLayout);
-    let rightTarget: KeyMotion | null = null;
+    // 一爪落键，另一爪稍抬。伸手够鼠标时，空闲爪随身体前倾搭在键盘后沿。
+    const brace = side === 'right' && left.pose ? (left.pose.mouseGrip ?? 0) * left.pose.swing : 0;
+    const hover = Math.max((0.78 - 0.05 * pressDepthAt(other?.progress ?? 0)) * typingReady, 0.70 * brace);
+    if (!motion) {
+      if (!hover) return null;
+      return { id: 'hover', pose: { aim: typingHover(side, typingOffset.x, brace), swing: hover, pressDepth: 0 } };
+    }
+    const depth = pressDepthAt(motion.progress);
+    const point = keyPoint(motion.key, depth, devicesFacePet, keyboardLayout);
+    let aim = motion.key.directTap ? point : shortTapPoint(point, side);
+    const swing = Math.min(1, motion.progress / contactProgress);
+    // 抬爪时尽早给另一爪让位，落爪时提前对准键帽，避免连敲 G、H 时挤在一起。
+    const travel = motion.holds > 0 || motion.completingTap ? hover : typingReady;
+    if (swing < travel) {
+      const home = typingHover(side, typingOffset.x, brace);
+      const back = smoothStep(1 - swing / travel);
+      aim = { x: mix(aim.x, home.x, back), y: mix(aim.y, home.y, back) };
+    }
+    return { id: motion.key, pose: { aim, swing: Math.max(swing, hover), pressDepth: depth } };
+  }
+
+  function updateTypingPose(
+    leftKey: KeyMotion | null, rightKey: KeyMotion | null, mouseActive: boolean, seconds: number, immediate: boolean,
+  ): boolean {
+    const { devicesFacePet, keyboardLayout } = workstation;
+    let homeShift = 0;
+    if (!mouseActive && !headRubGesture && !cheekPinchGesture) {
+      const now = performance.now();
+      const leftMain = leftKey ? isMainTypingKey(leftKey.key) : leftMainUntil > now;
+      const rightMain = rightKey ? isMainTypingKey(rightKey.key) : rightMainUntil > now;
+      // 在小键盘一侧的爪子够向字母区时，上身多跟进一点。
+      if (leftMain || rightMain) {
+        const reachingIn = devicesFacePet ? leftMain : rightMain;
+        homeShift = typingShiftFor(keyboardLayout, devicesFacePet) * (reachingIn ? 1.25 : 0.76);
+      }
+    }
+    const goalX = homeShift * Math.min(1, typingReady * 2);
+    const goalY = typingReady * 4.5;
+    const gazePoint = gazeKey && keyPoint(gazeKey, 0, devicesFacePet, keyboardLayout);
+    const lookX = gazePoint ? Math.max(-2, Math.min(20, (gazePoint.x - 170) / 15)) : 0;
+    const gazeBlend = immediate ? 1 : 1 - Math.exp(-12 * seconds);
+    typingGaze.x = approach(typingGaze.x, lookX, gazeBlend, 0.04);
+    typingGaze.y = 2 * typingReady;
+    const typingBlend = immediate ? 1 : 1 - Math.exp(-(motions.size ? 16 : 8) * seconds);
+    typingOffset.x = approach(typingOffset.x, goalX, typingBlend, 0.05);
+    typingOffset.y = approach(typingOffset.y, goalY, typingBlend, 0.05);
+    return typingOffset.x !== goalX || typingOffset.y !== goalY || typingGaze.x !== lookX;
+  }
+
+  function updatePaws(seconds: number, immediate: boolean): boolean {
+    const mouseHeld = hasHeldMouseButton();
+    const mouseActive = mouseHeld || (mouseIdleTimer !== undefined && motions.size === 0);
+    for (const button of mouseButtonOrder) workstation.mouseButtons[button] = mouseButtons[button].progress;
+
+    let leftKey: KeyMotion | null = null;
+    let rightKey: KeyMotion | null = null;
     let activeKey: KeyPlacement | undefined;
     depths.clear();
     for (const [key, motion] of motions) {
-      // 顺序按最近一次按下更新。每只爪优先照顾自己这侧最后按的键。
-      if (keyHand(key, devicesFacePet, motion.expandedMousePaw) === 'right') rightTarget = motion;
+      // 左右以画面为准。鼠标按住时左爪不换手，其余时间每只爪优先敲最近按下的键。
+      if (mouseHeld || keyHand(key, workstation.devicesFacePet, motion.expandedMousePaw) === 'right') {
+        rightKey = motion;
+      } else if (needsPaw(motion) || left.target === key) {
+        leftKey = motion;
+      }
       if (motion.holds > 0 || motion.completingTap) activeKey = key;
       const depth = pressDepthAt(motion.progress);
       if (depth > 0) depths.set(key, depth);
@@ -1164,40 +1247,22 @@ async function startBearScene(
     // 松键回弹时保持原朝向，避免在连续敲键之间闪回左侧。
     if (activeKey || motions.size === 0) gazeKey = activeKey;
 
-    let mouseMoving = false;
-    if (!leftTarget && (mouseActive || left.target === 'mouse')) {
-      const goal = mouseActive ? 1 : 0;
-      const swing = approach(left.pose?.swing ?? 0, goal, immediate ? 1 : 1 - Math.exp(-18 * seconds), 0.004);
-      mouseMoving = swing !== goal;
-      if (swing > 0) {
-        const clickPress = Math.max(
-          workstation.mouseButtons.left,
-          workstation.mouseButtons.right,
-          workstation.mouseButtons.middle,
-        );
-        leftTarget = {
-          id: 'mouse',
-          pose: {
-            aim: mouseGripPoint(mouse, devicesFacePet, workstation.mouseButtons),
-            swing,
-            pressDepth: clickPress * 0.25,
-            mouseGrip: 1,
-          },
-        };
-      }
-    }
-    const leftMoving = updateHand(left, leftTarget, seconds);
-    const rightMoving = updateHand(right, keyTarget(rightTarget, devicesFacePet, keyboardLayout), seconds);
-    let typingGoal = 0;
-    if (!mouseActive && !headRubGesture && !cheekPinchGesture) {
-      const now = performance.now();
-      const leftMain = leftKeyMotion ? isMainTypingKey(leftKeyMotion.key) : leftMainUntil > now;
-      const rightMain = rightTarget ? isMainTypingKey(rightTarget.key) : rightMainUntil > now;
-      if (leftMain && rightMain) typingGoal = 1;
-    }
-    const typingBlend = immediate ? 1 : 1 - Math.exp(-(typingGoal > typingLean ? 12 : 8) * seconds);
-    typingLean = approach(typingLean, typingGoal, typingBlend, 0.004);
-    const typingMoving = typingLean !== typingGoal;
+    const readyGoal = activeKey ? 1 : 0;
+    const consecutive = lastKeyPressAt > typingStartedAt && performance.now() - lastKeyPressAt < rapidKeyGapMs;
+    const rate = activeKey ? hoverRate.raise : consecutive ? hoverRate.consecutiveRelease : hoverRate.singleRelease;
+    typingReady = approach(typingReady, readyGoal, immediate ? 1 : 1 - Math.exp(-rate * seconds), 0.008);
+
+    const grip = leftKey ? null : mouseTarget(mouseActive, !!rightKey, seconds, immediate);
+    const mouseMoving = grip !== null && grip.pose.swing !== (mouseActive ? 1 : 0);
+    // 右爪的支撑高度取决于本帧左爪的握鼠进度，先更新左爪。
+    const leftMoving = updateHand(left, grip ?? keyTarget('left', leftKey, rightKey), seconds);
+    const rightMoving = updateHand(right, keyTarget('right', rightKey, leftKey), seconds);
+    const bodyMoving = updateTypingPose(leftKey, rightKey, mouseActive, seconds, immediate);
+    return leftMoving || rightMoving || mouseMoving || bodyMoving || typingReady !== readyGoal;
+  }
+
+  function updateScene(seconds: number, immediate = false): boolean {
+    const pawsMoving = updatePaws(seconds, immediate);
     updateGestureOffset(headRubGesture);
     updateGestureOffset(cheekPinchGesture);
     const rubX = headRubGesture?.offset.x ?? 0;
@@ -1222,7 +1287,33 @@ async function startBearScene(
     if (cheekPinch.amount === 0) cheekPinch.returning = false;
     const pinchMoving = cheekPinch.x !== pinchX || cheekPinch.y !== pinchY || cheekPinch.amount !== pinchAmount;
     render();
-    return leftMoving || rightMoving || mouseMoving || typingMoving || headMoving || pinchMoving;
+    return pawsMoving || headMoving || pinchMoving;
+  }
+
+  function updateKeyMotions(seconds: number): boolean {
+    let keysMoving = false;
+    // 单敲留出抬腕的时间，多键同按时沿用较短的落键时长，让两爪能同时按实。
+    const pressSeconds = inputs.size > 1 ? chordPressSeconds : keyPressSeconds;
+    const releaseSeconds = motions.size > 1 ? keyPressSeconds : keyReleaseSeconds;
+    for (const [key, motion] of motions) {
+      const held = motion.holds > 0 ? 1 : 0;
+      // 即使在首帧前松手，短敲也会先碰一次键帽，再开始回弹。
+      if (motion.lifting) {
+        // 重敲同一个键时先离开键面，再落下第二拍。
+        motion.progress = Math.max(repeatLiftProgress, motion.progress - seconds / repeatLiftSeconds);
+        motion.lifting = motion.progress > repeatLiftProgress;
+      } else if (motion.completingTap || held) {
+        // 轻点已经松开时，让剩下的落爪动作加快，在下一键前完成这一拍。
+        const speed = held ? 1 : 1 + 4 * motion.progress;
+        motion.progress = Math.min(1, motion.progress + speed * seconds / pressSeconds);
+        if (motion.progress === 1) motion.completingTap = false;
+      } else {
+        motion.progress = Math.max(0, motion.progress - seconds / releaseSeconds);
+      }
+      if (motion.progress === 0 && !motion.completingTap && !held) motions.delete(key);
+      keysMoving ||= motion.completingTap || motion.progress !== held;
+    }
+    return keysMoving;
   }
 
   function animate(time: number): void {
@@ -1237,20 +1328,7 @@ async function startBearScene(
     }
     const seconds = previousTime === 0 ? 1 / 60 : Math.min((time - previousTime) / 1_000, 0.05);
     previousTime = time;
-    let keysMoving = false;
-
-    for (const [key, motion] of motions) {
-      const held = motion.holds > 0 ? 1 : 0;
-      // 即使在首帧前松手，短敲也会先碰一次键帽，再开始回弹。
-      const target = motion.completingTap ? 1 : held;
-      const speed = target > motion.progress ? 19 : 17;
-      motion.progress += (target - motion.progress) * (1 - Math.exp(-speed * seconds));
-      if (motion.completingTap && motion.progress >= minTapProgress) motion.completingTap = false;
-      if (!motion.completingTap && Math.abs(held - motion.progress) < 0.005) motion.progress = held;
-      if (motion.progress === 0 && !motion.completingTap && !held) motions.delete(key);
-      keysMoving ||= motion.completingTap || motion.progress !== held;
-    }
-
+    const keysMoving = updateKeyMotions(seconds);
     let mouseButtonsMoving = false;
     for (const button of mouseButtonOrder) {
       const motion = mouseButtons[button];
@@ -1374,13 +1452,16 @@ async function startBearScene(
     if (inputs.has(source)) return;
     cadence.input();
     if (fromKeyboard) recordKeyPress();
-    const motion = motions.get(key) ?? { key, holds: 0, progress: 0, completingTap: false, expandedMousePaw: false };
+    const motion = motions.get(key) ?? { key, holds: 0, progress: 0, completingTap: false, lifting: false, expandedMousePaw: false };
     inputs.set(source, motion);
     if (motion.holds++ > 0) {
       if (fromKeyboard) scheduleMotion();
       return;
     }
-    motion.expandedMousePaw = mouseIdleTimer === undefined && !hasHeldMouseButton();
+    // 刚移动过鼠标就敲键时，先收回鼠标爪，避免两臂同时够向桌面两端。
+    motion.expandedMousePaw = !hasHeldMouseButton();
+    if (motion.expandedMousePaw && mouseIdleTimer !== undefined) resetPointer();
+    motion.lifting = motion.progress > repeatLiftProgress;
     motion.completingTap = true;
     noteHandKey(key, motion.expandedMousePaw);
     motions.delete(key);
@@ -1481,7 +1562,7 @@ async function startBearScene(
     const previousX = mouse.x;
     const previousY = mouse.y;
     if (wasIdle) clearTypingIdle();
-    if (!keyForMousePaw(true)) {
+    if (!mousePawIsTyping()) {
       // 换算桌面上的相对位移，在键盘左侧给鼠标留一小块活动范围；键鼠反向时轨迹同步旋转 180°。
       const home = mouseHomeFor(workstation.keyboardLayout);
       const direction = workstation.devicesFacePet ? -1 : 1;
@@ -1711,6 +1792,13 @@ async function startBearScene(
     }
     release(`pointer:${event.pointerId}`);
     if (!nativeMouse && event.pointerType === 'mouse') {
+      // 指针取消时不一定带有具体键号，结束整次握鼠动作。
+      if (event.type === 'pointercancel') {
+        resetPointer();
+        resetMouseButtons();
+        scheduleMotion();
+        return;
+      }
       const button = mouseButtonFromDom(event.button);
       if (button) setMouseButton(button, false);
     }

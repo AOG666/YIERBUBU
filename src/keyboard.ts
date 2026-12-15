@@ -1,7 +1,7 @@
 import { fillRoundRect } from './drawUtils';
 
 type KeyColor = 'base' | 'primary' | 'secondary' | 'accent';
-type Hand = 'left' | 'right';
+export type Hand = 'left' | 'right';
 export type Facing = 'left' | 'center' | 'right';
 export type KeyboardLayout = '87' | '98' | '104' | '108';
 export const defaultKeyboardLayout: KeyboardLayout = '87';
@@ -26,6 +26,7 @@ interface KeyPosition {
 export interface KeyPlacement extends Omit<KeySpec, 'units' | 'heightUnits'> {
   width: number;
   height: number;
+  directTap: boolean;
   normal: KeyPosition;
   reversed: KeyPosition;
 }
@@ -69,6 +70,8 @@ const punctuationCodes: Record<string, string> = {
   '`': 'Backquote', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight',
   ';': 'Semicolon', "'": 'Quote', ',': 'Comma', '.': 'Period', '/': 'Slash',
 };
+// 反斜杠是单独排布的宽键。按物理键码区分主键区标点和小键盘上的同名符号。
+const punctuationKeys = new Set([...Object.values(punctuationCodes), 'Backslash']);
 
 function keys(labels: string): KeySpec[] {
   return [...labels].map(label => ({
@@ -341,7 +344,8 @@ export function referenceKeyPoint(pressDepth: number): DOMPoint {
 }
 
 const mainBlockUnits = 15;
-const normalLeftSplitU = [7.1, 7.0, 6.5, 6.75, 7.25, 10.0];
+// 长键盘的字母区偏在一侧，将分界移到 H / J 之间，让 Y、H、N 由就近的爪子敲。
+const normalLeftSplitU = [7.1, 7.0, 7.5, 7.75, 8.25, 10.0];
 const typingHomeCenterU = 6.75;
 
 function facingAt(screenX: number): Facing {
@@ -386,6 +390,7 @@ function buildLayout(spec: LayoutSpec): BuiltLayout {
         ...key,
         width,
         height,
+        directTap: key.code.startsWith('Key') || punctuationKeys.has(key.code),
         normal: {
           x: startX,
           y: rowY,
@@ -450,7 +455,7 @@ export function keyPosition(key: KeyPlacement, devicesFacePet: boolean): KeyPosi
 }
 
 export function keyHand(key: KeyPlacement, devicesFacePet: boolean, expandedMousePaw: boolean): Hand {
-  // 鼠标未移动时，反向键鼠按常规双手打字分区镜像分配，扩大鼠标侧爪可按范围。
+  // 鼠标未移动时，两只爪子随字母区一起换边。
   if (devicesFacePet && expandedMousePaw) return key.normal.hand === 'left' ? 'right' : 'left';
   return keyPosition(key, devicesFacePet).hand;
 }
@@ -519,6 +524,14 @@ function drawKeycap(
   if (parts & capFace) {
     const fill = palette[key.fill ?? 'base'];
     roundedBox(ctx, x, y + pressed, key.width, key.height, capRadius, pressed > 0 ? fill.pressed : fill.released, capStroke);
+    if (depth > 0) {
+      // 远键只轻拍，键帽高亮仍跟随实际按键。沿用旧版 WebKit 的圆角回退绘制。
+      ctx.save();
+      ctx.globalAlpha *= depth * 0.85;
+      ctx.fillStyle = palette.primary.pressed;
+      fillRoundRect(ctx, x + 2, y + pressed + 2, key.width - 4, key.height - 4, capRadius - 2);
+      ctx.restore();
+    }
   }
   if (!(parts & capLabel)) return;
   ctx.fillStyle = palette.ink;
