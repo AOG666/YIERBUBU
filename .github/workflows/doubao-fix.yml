@@ -1,0 +1,61 @@
+name: Build Doubao fixed installer
+
+on:
+  push:
+    branches:
+      - ci/fix-v0.2.0
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout upstream v0.2.0
+        uses: actions/checkout@v4
+        with:
+          repository: RedIce007/YIERBUBU
+          ref: v0.2.0
+          path: app
+
+      - name: Apply patched files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest 'https://aka.doubaocdn.com/s/cwq0qN5vdF' -MaximumRedirection 10 -OutFile 'app/src/keyProjection.ts'
+          Invoke-WebRequest 'https://aka.doubaocdn.com/s/wpr386sVoD' -MaximumRedirection 10 -OutFile 'app/src-tauri/src/pet_input/windows.rs'
+          if (-not (Select-String -Path 'app/src/keyProjection.ts' -Pattern 'maxProjections = 16' -Quiet)) { throw 'keyProjection patch download invalid' }
+          if (-not (Select-String -Path 'app/src-tauri/src/pet_input/windows.rs' -Pattern 'calibrate_mouse_buttons' -Quiet)) { throw 'windows patch download invalid' }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build NSIS installer
+        working-directory: app
+        shell: pwsh
+        run: npm run tauri:build
+
+      - name: Publish prerelease
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Get-ChildItem 'app/src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          if (-not $nsis) { throw 'NSIS installer not found' }
+          $tag = "v0.2.0-doubao-fix.$env:GITHUB_RUN_NUMBER"
+          gh release create $tag $nsis.FullName -R $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title $tag --notes 'Unofficial fixed build based on upstream v0.2.0: mouse release calibration and multi-key projection lifetime fix.'
